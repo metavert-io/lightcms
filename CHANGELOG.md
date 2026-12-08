@@ -4,6 +4,35 @@ All notable changes to LightCMS are documented here, organized by version.
 
 ---
 
+## [7.6.0] - 2026-12-08
+
+The asset library can now hold large rich media, such as video, audio, 3D models and simulation data, when the site owner turns it on.
+
+### Upgrade notes
+- Nothing changes until an owner turns on **Allow large media files** (Configuration → File Uploads, or `large_media_enabled` through `PUT /api/v1/config`). The ordinary upload limit and file types are as before.
+- Large files live on the content volume next to the generated pages. Check the volume has room before uploading a lot: `GET /api/v1/assets/storage` reports free space, and an upload that would leave less than 64 MB free is refused.
+- Rebuild `bin/lightcms-mcp` (`go build -o bin/lightcms-mcp ./cmd/mcp`): `upload_asset` with `file_path` now streams the file. A rebuilt binary still works against an older server.
+- **Every `.html` file under the asset root is now served as a page.** A request for `/about.html` used to download the generated file as `application/octet-stream`; it now renders, the same as `/about`.
+
+### Added
+- **Large media, off by default.** With it on, the asset library takes video (`.mp4 .m4v .webm .mov`), audio (`.mp3 .m4a .ogg .wav .flac`), 3D and simulation data (`.glb .gltf .bin .ktx2 .hdr .exr .wasm`) and precompressed copies (`.br`, `.gz`), each up to **Largest media file** (`large_media_max_bytes`, 256 MB unless changed). Types with a fixed signature are checked against it.
+- **Streamed uploads**: `PUT /api/v1/assets/stream?serve_path=/media/clip.mp4` with the file as the request body. The file goes to a temp file on the content volume as it arrives and moves into place only when complete, so it is never held in memory and a failed upload leaves nothing behind. The response carries the SHA-256 of what was stored. It takes the ordinary file types too, up to `max_upload_bytes`.
+- **Precompressed copies**: upload `data.bin.br` (or `.gz`) beside `data.bin` and browsers that accept the encoding get the smaller copy, labelled as the original's type. Range requests always get the original.
+- **`GET /api/v1/assets/storage`**: how many assets, their total size, free disk space, and the upload limits in force.
+- **`upload_asset` streams `file_path`** (stdio MCP binary), so an agent can upload a file as large as the site allows. Its result includes the SHA-256.
+- The admin upload form streams too, and takes large media when it is on.
+
+### Changed
+- Files under the asset root are served with the Content-Type of their extension from one table. Uploaded `.html` is served as `text/html` with `Cache-Control: no-cache`; it used to arrive as a download when not under `/assets/`.
+- The admin upload form keeps at most 8 MB of an upload in memory; it used to read the whole file.
+
+### Security
+- Large media is an owner setting, and a **Sandbox** key or connection cannot use the streamed upload at all: it is on the refused side of the sandbox route table.
+- A streamed upload has its own 30-minute deadline in place of the server's 15-second read deadline, for that request only, and is cut off at the size limit whether or not it declared its length.
+- Streamed serve paths must name a file with an extension, and no path segment may begin with a dot.
+
+---
+
 ## [7.5.0] - 2026-11-09
 
 Agents now act as the person who connected them, the agent sandbox is enforced by the server, and merging an agent's own work is a permission an admin grants on purpose.

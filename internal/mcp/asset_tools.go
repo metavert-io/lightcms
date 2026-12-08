@@ -3,7 +3,9 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 
@@ -111,8 +113,10 @@ func (s *Server) registerAssetTools() {
 		Description: `Upload or replace an asset in the asset library. Re-uploading to the same serve_path replaces the existing file in place — no need to delete first.
 
 Provide file content via one of:
-- file_path: Absolute local path to the file (preferred for files >100KB — avoids MCP transport size limits). Only available when this MCP server runs on your own machine (the stdio binary), not over a hosted /mcp connection.
+- file_path: Absolute local path to the file (preferred for files >100KB — avoids MCP transport size limits). The file is streamed, so it can be as large as the site allows. Only available when this MCP server runs on your own machine (the stdio binary), not over a hosted /mcp connection.
 - data_base64: Base64-encoded file content (fine for small files; required over a hosted /mcp connection)
+
+Large media: when the site owner has turned on "Allow large media files", file_path also takes video (.mp4 .webm .mov), audio (.mp3 .m4a .ogg .wav .flac), 3D and simulation data (.glb .gltf .bin .ktx2 .hdr .exr .wasm) and precompressed copies (.br, .gz) up to the site's large-media limit. A precompressed copy uploaded next to a file ("data.bin.br" beside "data.bin") is sent in its place to browsers that accept it. A Sandbox key or connection cannot upload these. The result includes the SHA-256 of what was stored.
 
 Validates file type and MIME type for security.`,
 		Annotations: &mcp.ToolAnnotations{
@@ -133,37 +137,49 @@ Validates file type and MIME type for security.`,
 			Description: args.Description,
 		}
 
+		var asset *apiclient.AssetSummary
+		var err error
 		if args.FilePath != "" {
 			if !s.localFiles {
 				return errorResult(fmt.Errorf("file_path is only available when the MCP server runs on your own machine; send the file as data_base64")), nil, nil
 			}
-			// Read file locally and base64-encode it — avoids MCP transport size limits
-			fileData, err := os.ReadFile(args.FilePath)
-			if err != nil {
-				return errorResult(fmt.Errorf("failed to read file_path %q: %w", args.FilePath, err)), nil, nil
-			}
-			uploadReq.DataBase64 = base64.StdEncoding.EncodeToString(fileData)
 			// Auto-derive filename from path if not provided
 			if uploadReq.Filename == "" {
 				uploadReq.Filename = filepath.Base(args.FilePath)
 			}
+			// Stream the file: nothing is held in memory here or on the
+			// server, so its size is bounded only by the site's limits.
+			asset, err = s.client.UploadAssetFile(ctx, args.FilePath, uploadReq.Filename, args.ServePath, args.Description)
+			var apiErr *apiclient.APIError
+			if errors.As(err, &apiErr) && (apiErr.Status == http.StatusNotFound || apiErr.Status == http.StatusMethodNotAllowed) {
+				// A server older than 7.6.0 has no streamed upload: send it as before.
+				fileData, readErr := os.ReadFile(args.FilePath)
+				if readErr != nil {
+					return errorResult(fmt.Errorf("failed to read file_path %q: %w", args.FilePath, readErr)), nil, nil
+				}
+				uploadReq.DataBase64 = base64.StdEncoding.EncodeToString(fileData)
+				asset, err = s.client.UploadAsset(ctx, uploadReq)
+			}
 		} else {
 			uploadReq.DataBase64 = args.DataBase64
+			asset, err = s.client.UploadAsset(ctx, uploadReq)
 		}
-
-		asset, err := s.client.UploadAsset(ctx, uploadReq)
 		if err != nil {
 			return errorResult(err), nil, nil
 		}
 
-		return jsonResult(map[string]interface{}{
+		out := map[string]interface{}{
 			"success":    true,
 			"id":         asset.ID,
 			"serve_path": asset.ServePath,
 			"mime_type":  asset.MimeType,
 			"size":       asset.Size,
 			"message":    fmt.Sprintf("Asset '%s' uploaded successfully", uploadReq.Filename),
-		}), nil, nil
+		}
+		if asset.SHA256 != "" {
+			out["sha256"] = asset.SHA256
+		}
+		return jsonResult(out), nil, nil
 	})
 
 	// Upload asset from URL

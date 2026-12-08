@@ -4760,6 +4760,18 @@ var adminTemplates = map[string]string{
                     <input type="number" id="max_upload_bytes" name="max_upload_bytes" value="{{.Config.MaxUploadBytes}}" min="1024" step="1024">
                     <p class="help-text">Current: {{formatBytes .Config.MaxUploadBytes}}. Default is 1 MiB (1048576 bytes).</p>
                 </div>
+                <div class="form-group">
+                    <label style="display:flex;align-items:center;gap:0.5rem;">
+                        <input type="checkbox" name="large_media_enabled" value="true" {{if .Config.LargeMediaEnabled}}checked{{end}} style="width:auto;">
+                        Allow large media files
+                    </label>
+                    <p class="help-text">Off by default. When on, the asset library also takes video (MP4, WebM, MOV), audio (MP3, M4A, OGG, WAV, FLAC), 3D and simulation data (GLB, glTF, BIN, KTX2, HDR, EXR, WASM) and precompressed copies (.br, .gz), up to the size below. These files are streamed to disk, never held in memory, and an upload is refused if it would leave less than 64 MB free. Sandbox API keys and connections cannot upload them.</p>
+                </div>
+                <div class="form-group">
+                    <label for="large_media_max_mb">Largest media file (MB)</label>
+                    <input type="number" id="large_media_max_mb" name="large_media_max_mb" value="{{bytesToMB .Config.LargeMediaMaxBytes}}" min="1" step="1">
+                    <p class="help-text">Applies only while large media is on. Default is 256 MB.</p>
+                </div>
             </div>
 
             <div class="form-section">

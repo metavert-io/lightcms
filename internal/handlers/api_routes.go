@@ -79,6 +79,8 @@ func (a *APIHandler) MountAPI(r *mux.Router, apiAuth *middleware.APIAuth) *mux.R
 	apiv1.HandleFunc("/assets", a.APIListAssets).Methods("GET")
 	apiv1.HandleFunc("/assets", a.APIUploadAsset).Methods("POST")
 	apiv1.Handle("/assets/from-url", middleware.AssetFromURLLimiter()(http.HandlerFunc(a.APIUploadAssetFromURL))).Methods("POST")
+	apiv1.HandleFunc("/assets/stream", a.APIUploadAssetStream).Methods("PUT")
+	apiv1.HandleFunc("/assets/storage", a.APIAssetStorage).Methods("GET")
 	apiv1.HandleFunc("/assets/folders", a.APIListAssetFolders).Methods("GET")
 	apiv1.HandleFunc("/assets/by-path", a.APIGetAssetByPath).Methods("GET")
 	apiv1.HandleFunc("/assets/{id}", a.APIGetAsset).Methods("GET")

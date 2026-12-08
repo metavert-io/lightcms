@@ -238,6 +238,8 @@ func (a *APIHandler) APIUpdateSiteConfig(w http.ResponseWriter, r *http.Request)
 		TitleTemplateNoTitle *string `json:"title_template_no_title"`
 		MarkdownScriptPolicy *string `json:"markdown_script_policy"`
 		MaxUploadBytes       *int64  `json:"max_upload_bytes"`
+		LargeMediaEnabled    *bool   `json:"large_media_enabled"`
+		LargeMediaMaxBytes   *int64  `json:"large_media_max_bytes"`
 	}
 	if err := a.decodeJSON(r, &req); err != nil {
 		a.jsonError(w, http.StatusBadRequest, "invalid request body")
@@ -271,6 +273,16 @@ func (a *APIHandler) APIUpdateSiteConfig(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		config.MaxUploadBytes = *req.MaxUploadBytes
+	}
+	if req.LargeMediaEnabled != nil {
+		config.LargeMediaEnabled = *req.LargeMediaEnabled
+	}
+	if req.LargeMediaMaxBytes != nil {
+		if *req.LargeMediaMaxBytes <= 0 {
+			a.jsonError(w, http.StatusBadRequest, "large_media_max_bytes must be a positive integer")
+			return
+		}
+		config.LargeMediaMaxBytes = *req.LargeMediaMaxBytes
 	}
 
 	if err := a.settingsService.UpdateSiteConfig(r.Context(), config); err != nil {

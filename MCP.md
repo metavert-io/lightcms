@@ -59,7 +59,7 @@ claude mcp add --transport http lightcms https://yoursite.example.com/mcp \
 
 For remote clients (Cowork, etc.) that can't carry embedded credentials, OAuth 2.1 discovery is available at `/.well-known/oauth-authorization-server`. The client handles authorization automatically — just provide your LightCMS URL. You sign in, and choose the connection's access: **Sandbox** (default: it can change only forks it creates) or **Full** (anything your role can do).
 
-On the hosted endpoint, `upload_asset` takes `data_base64`; `file_path` reads a local file only when the MCP server runs on your own machine (the stdio binary).
+On the hosted endpoint, `upload_asset` takes `data_base64`; `file_path` reads a local file only when the MCP server runs on your own machine (the stdio binary). With `file_path` the file is streamed, so it can be as large as the site allows, including video, audio, 3D and simulation data once the owner has turned on large media.
 
 ---
 

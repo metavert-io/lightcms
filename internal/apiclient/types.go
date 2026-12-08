@@ -187,6 +187,7 @@ type AssetSummary struct {
 	Size        int64  `json:"size"`
 	Description string `json:"description"`
 	CreatedAt   string `json:"created_at"`
+	SHA256      string `json:"sha256,omitempty"` // set by streamed uploads
 }
 
 type UploadAssetRequest struct {

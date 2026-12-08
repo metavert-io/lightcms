@@ -201,11 +201,17 @@ func APIBurstRateLimit(next http.Handler) http.Handler {
 	})
 }
 
+// AssetStreamPath is the streamed asset upload route (PUT), the one /api/v1
+// route whose body is a file, not JSON.
+const AssetStreamPath = "/api/v1/assets/stream"
+
 // APIBodySizeLimit is middleware that caps JSON request body size to prevent
 // memory exhaustion from oversized payloads. Applied globally to /api/v1/.
 func APIBodySizeLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Body != nil {
+		// The streamed asset upload takes a raw file body, never held in
+		// memory; its handler applies the owner's upload limit instead.
+		if r.Body != nil && !(r.Method == http.MethodPut && r.URL.Path == AssetStreamPath) {
 			r.Body = http.MaxBytesReader(w, r.Body, apiBodySizeLimit)
 		}
 		next.ServeHTTP(w, r)
