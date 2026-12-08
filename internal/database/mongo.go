@@ -783,13 +783,19 @@ func (db *DB) SaveAdminSettings(ctx context.Context, settings *AdminSettings) er
 	return err
 }
 
+// DefaultLargeMediaMaxBytes is the largest single media file accepted when
+// large media is on and the owner has set no limit of their own.
+const DefaultLargeMediaMaxBytes = 256 << 20 // 256 MiB
+
 // SiteConfig stores site-wide configuration settings
 type SiteConfig struct {
 	ID                   primitive.ObjectID `bson:"_id,omitempty"`
-	TitleTemplate        string             `bson:"title_template"`                                       // Template when page has title, e.g. "{{title}} | {{site_name}}"
-	TitleTemplateNoTitle string             `bson:"title_template_no_title"`                              // Template when page has no title, e.g. "{{site_name}}"
-	MarkdownScriptPolicy string             `bson:"markdown_script_policy" json:"markdown_script_policy"` // Values: "all" (default), "admin_only", "none"
-	MaxUploadBytes       int64              `bson:"max_upload_bytes" json:"max_upload_bytes"`             // Max file upload size in bytes (default: 1 MiB)
+	TitleTemplate        string             `bson:"title_template"`                                               // Template when page has title, e.g. "{{title}} | {{site_name}}"
+	TitleTemplateNoTitle string             `bson:"title_template_no_title"`                                      // Template when page has no title, e.g. "{{site_name}}"
+	MarkdownScriptPolicy string             `bson:"markdown_script_policy" json:"markdown_script_policy"`         // Values: "all" (default), "admin_only", "none"
+	MaxUploadBytes       int64              `bson:"max_upload_bytes" json:"max_upload_bytes"`                     // Max file upload size in bytes (default: 1 MiB)
+	LargeMediaEnabled    bool               `bson:"large_media_enabled,omitempty" json:"large_media_enabled"`     // Owner opt-in: streamed uploads of rich media and binary files (see middleware.MediaFileTypes)
+	LargeMediaMaxBytes   int64              `bson:"large_media_max_bytes,omitempty" json:"large_media_max_bytes"` // Largest single media file in bytes (default: 256 MiB)
 	CloudflareZoneID     string             `bson:"cloudflare_zone_id,omitempty" json:"cloudflare_zone_id,omitempty"`
 	CloudflareAPIToken   string             `bson:"cloudflare_api_token,omitempty" json:"cloudflare_api_token,omitempty"`
 	CFCacheEnabled       bool               `bson:"cf_cache_enabled,omitempty" json:"cf_cache_enabled,omitempty"`
@@ -807,10 +813,14 @@ func (db *DB) GetSiteConfig(ctx context.Context) (*SiteConfig, error) {
 			TitleTemplateNoTitle: "{{site_name}}",
 			MarkdownScriptPolicy: "all",
 			MaxUploadBytes:       1 << 20, // 1 MiB — 2× largest current asset (metavert-bg.js, 517 KB)
+			LargeMediaMaxBytes:   DefaultLargeMediaMaxBytes,
 		}, nil
 	}
 	if err == nil && config.MaxUploadBytes == 0 {
 		config.MaxUploadBytes = 1 << 20
+	}
+	if err == nil && config.LargeMediaMaxBytes <= 0 {
+		config.LargeMediaMaxBytes = DefaultLargeMediaMaxBytes
 	}
 	return &config, err
 }

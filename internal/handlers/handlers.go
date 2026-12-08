@@ -51,6 +51,7 @@ var adminTemplateFuncMap = template.FuncMap{
 	"subtract":    func(a, b interface{}) int64 { return templateToInt64(a) - templateToInt64(b) },
 	"add":         func(a, b interface{}) int64 { return templateToInt64(a) + templateToInt64(b) },
 	"formatBytes": func(n interface{}) string { return formatBytes(templateToInt64(n)) },
+	"bytesToMB":   func(n interface{}) int64 { return templateToInt64(n) >> 20 },
 }
 
 // adminTemplateCache holds pre-compiled admin templates. Built once on first use.
@@ -3502,6 +3503,12 @@ func (h *Handler) UpdateSiteConfiguration(w http.ResponseWriter, r *http.Request
 			config.MaxUploadBytes = v
 		}
 	}
+	config.LargeMediaEnabled = r.FormValue("large_media_enabled") == "true"
+	if s := strings.TrimSpace(r.FormValue("large_media_max_mb")); s != "" {
+		if v, err := strconv.ParseInt(s, 10, 64); err == nil && v > 0 {
+			config.LargeMediaMaxBytes = v << 20
+		}
+	}
 
 	config.CloudflareZoneID = strings.TrimSpace(r.FormValue("cloudflare_zone_id"))
 	config.CloudflareAPIToken = strings.TrimSpace(r.FormValue("cloudflare_api_token"))
@@ -3610,44 +3617,14 @@ func (h *Handler) ServePage(w http.ResponseWriter, r *http.Request) {
 		// Looks like a file (has extension) - check if it exists as a static asset
 		assetPath := filepath.Join("content/generated", fullPath)
 		if info, err := os.Stat(assetPath); err == nil && !info.IsDir() {
-			// Serve the static file with proper MIME type
-			ext := strings.ToLower(filepath.Ext(slug))
-			mimeType := "application/octet-stream"
-			switch ext {
-			case ".png":
-				mimeType = "image/png"
-			case ".jpg", ".jpeg":
-				mimeType = "image/jpeg"
-			case ".gif":
-				mimeType = "image/gif"
-			case ".svg":
-				mimeType = "image/svg+xml"
-			case ".webp":
-				mimeType = "image/webp"
-			case ".ico":
-				mimeType = "image/x-icon"
-			case ".css":
-				mimeType = "text/css"
-			case ".js":
-				mimeType = "application/javascript"
-			case ".json":
-				mimeType = "application/json"
-			case ".woff":
-				mimeType = "font/woff"
-			case ".woff2":
-				mimeType = "font/woff2"
-			case ".ttf":
-				mimeType = "font/ttf"
-			case ".pdf":
-				mimeType = "application/pdf"
-			case ".xml":
-				mimeType = "application/xml"
-			case ".txt":
-				mimeType = "text/plain"
+			// Serve the file with the Content-Type of its extension. HTML is
+			// revalidated on every visit; other files are cached for a year,
+			// as they always were.
+			cacheControl := "public, max-age=31536000"
+			if ext := strings.ToLower(filepath.Ext(slug)); ext == ".html" || ext == ".htm" {
+				cacheControl = "no-cache"
 			}
-			w.Header().Set("Content-Type", mimeType)
-			w.Header().Set("Cache-Control", "public, max-age=31536000")
-			http.ServeFile(w, r, assetPath)
+			serveStaticFile(w, r, assetPath, cacheControl)
 			return
 		}
 	}
@@ -5048,12 +5025,27 @@ func (h *Handler) AssetUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	maxBytes := h.uploadMaxBytes(r.Context())
-	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
-	if err := r.ParseMultipartForm(maxBytes); err != nil {
-		http.Error(w, fmt.Sprintf("File too large (max %s)", formatBytes(maxBytes)), http.StatusBadRequest)
+	ctx := r.Context()
+	cfg, err := h.db.GetSiteConfig(ctx)
+	if err != nil || cfg == nil {
+		cfg = &database.SiteConfig{MaxUploadBytes: h.uploadMaxBytes(ctx)}
+	}
+	limit := streamUploadLimit(cfg)
+
+	// A large file takes longer than the server's read deadline allows.
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(streamUploadTimeout))
+	_ = rc.SetWriteDeadline(time.Now().Add(streamUploadTimeout + time.Minute))
+
+	// The form's other fields ride along with the file: allow them 1 MiB.
+	// Only 8 MiB of the form is held in memory; the rest of a large file is
+	// spooled to disk by the multipart reader and streamed from there.
+	r.Body = http.MaxBytesReader(w, r.Body, limit+(1<<20))
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		http.Error(w, fmt.Sprintf("File too large (max %s)", formatBytes(limit)), http.StatusBadRequest)
 		return
 	}
+	defer r.MultipartForm.RemoveAll()
 
 	file, header, err := r.FormFile("file")
 	if err != nil {
@@ -5062,136 +5054,32 @@ func (h *Handler) AssetUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	// Validate file extension first (before reading the entire file)
-	ext := strings.ToLower(filepath.Ext(header.Filename))
-	if !middleware.IsAllowedFileType(ext) {
-		http.Error(w, "File type not allowed. Allowed types: images, PDFs, web assets (CSS, JS, fonts)", http.StatusBadRequest)
-		return
-	}
-
-	// Read file data (bounded to configured max upload size)
-	data, err := io.ReadAll(io.LimitReader(file, maxBytes))
-	if err != nil {
-		h.errors.HTTPError(w, err, http.StatusInternalServerError)
-		return
-	}
-
-	// Detect MIME type and validate it matches the extension
-	detectedMIME := http.DetectContentType(data)
-	if !middleware.ValidateMIMEType(ext, detectedMIME) {
-		log.Printf("MIME type mismatch: extension=%s, detected=%s", ext, detectedMIME)
-		http.Error(w, "File content does not match its extension", http.StatusBadRequest)
-		return
-	}
-
-	// Get serve path from form
 	servePath := r.FormValue("serve_path")
 	if servePath == "" {
 		servePath = "/" + header.Filename
 	}
-	// Ensure serve path starts with /
-	if !strings.HasPrefix(servePath, "/") {
-		servePath = "/" + servePath
-	}
 
-	// SECURITY: Validate path doesn't contain traversal attempts
-	if !middleware.ValidateFilePath(servePath) {
-		http.Error(w, "Invalid file path", http.StatusBadRequest)
-		return
-	}
-
-	// Clean the path
-	servePath = filepath.Clean(servePath)
-	if !strings.HasPrefix(servePath, "/") {
-		servePath = "/" + servePath
-	}
-
-	// SECURITY: Double-check after cleaning that we're still safe
-	if strings.Contains(servePath, "..") {
-		http.Error(w, "Invalid file path", http.StatusBadRequest)
-		return
-	}
-
-	// Get filename from serve path
-	filename := filepath.Base(servePath)
-
-	// Get folder from serve path
-	folder := filepath.Dir(servePath)
-	if folder == "." {
-		folder = "/"
-	}
-
-	// Determine MIME type - use detected type but override for known extensions
-	mimeType := detectedMIME
-	switch ext {
-	case ".svg":
-		mimeType = "image/svg+xml"
-	case ".css":
-		mimeType = "text/css"
-	case ".js":
-		mimeType = "application/javascript"
-	case ".json":
-		mimeType = "application/json"
-	case ".ico":
-		mimeType = "image/x-icon"
-	case ".webp":
-		mimeType = "image/webp"
-	case ".woff":
-		mimeType = "font/woff"
-	case ".woff2":
-		mimeType = "font/woff2"
-	case ".ttf":
-		mimeType = "font/ttf"
-	}
-
-	description := r.FormValue("description")
-
-	// SECURITY: Build the static path and verify it's within the allowed directory
-	baseDir, _ := filepath.Abs("content/generated")
-	staticPath := filepath.Join("content/generated", servePath)
-	absStaticPath, err := filepath.Abs(staticPath)
-	if err != nil {
-		h.errors.HTTPError(w, err, http.StatusInternalServerError)
-		return
-	}
-	// Ensure the resolved path is within the base directory
-	if !strings.HasPrefix(absStaticPath, baseDir) {
-		log.Printf("Path traversal attempt blocked: %s not within %s", absStaticPath, baseDir)
-		http.Error(w, "Invalid file path", http.StatusBadRequest)
-		return
-	}
-
-	staticDir := filepath.Dir(staticPath)
-	if err := os.MkdirAll(staticDir, 0755); err != nil {
-		h.errors.HTTPError(w, err, http.StatusInternalServerError)
-		return
-	}
-	if err := os.WriteFile(staticPath, data, 0644); err != nil {
-		h.errors.HTTPError(w, err, http.StatusInternalServerError)
-		return
-	}
-
-	ctx := r.Context()
-	asset := &database.Asset{
-		Filename:    filename,
-		Folder:      folder,
-		FullPath:    servePath, // Keep for backwards compat
+	res, err := services.NewAssetService(h.db).UploadAssetStream(ctx, file, services.StreamUpload{
 		ServePath:   servePath,
-		MimeType:    mimeType,
-		Size:        int64(len(data)),
-		Data:        nil, // Don't store binary data in DB anymore
-		Description: description,
-	}
-
-	if err := h.db.SaveAsset(ctx, asset); err != nil {
-		// Clean up the file if DB save fails
-		os.Remove(staticPath)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		Description: r.FormValue("description"),
+		MaxBytes:    limit,
+		Size:        header.Size,
+		AllowMedia:  cfg.LargeMediaEnabled,
+	})
+	if err != nil {
+		switch {
+		case uploadTooLarge(err):
+			http.Error(w, fmt.Sprintf("File too large (max %s)", formatBytes(limit)), http.StatusBadRequest)
+		case uploadNoSpace(err):
+			http.Error(w, "Not enough free disk space for this file", http.StatusInsufficientStorage)
+		default:
+			log.Printf("Asset upload refused: %v", err)
+			http.Error(w, "Upload refused: "+err.Error(), http.StatusBadRequest)
+		}
 		return
 	}
-	// SaveAsset upserts by path and does not return the id: the path
-	// identifies the asset in the audit entry.
-	auditDetail(r, "serve_path", servePath)
+	// The path identifies the asset in the audit entry.
+	auditDetail(r, "serve_path", res.Asset.ServePath)
 
 	http.Redirect(w, r, "/cm/assets", http.StatusSeeOther)
 }
@@ -5215,14 +5103,12 @@ func (h *Handler) ServeAsset(w http.ResponseWriter, r *http.Request) {
 	// uploaded before the prefix-stripping normalization was added)
 	staticFilePath := filepath.Join("content/generated", assetPath)
 	if info, err := os.Stat(staticFilePath); err == nil && !info.IsDir() {
-		w.Header().Set("Cache-Control", "no-cache")
-		http.ServeFile(w, r, staticFilePath)
+		serveStaticFile(w, r, staticFilePath, "no-cache")
 		return
 	}
 	staticFilePathFull := filepath.Join("content/generated", fullPath)
 	if info, err := os.Stat(staticFilePathFull); err == nil && !info.IsDir() {
-		w.Header().Set("Cache-Control", "no-cache")
-		http.ServeFile(w, r, staticFilePathFull)
+		serveStaticFile(w, r, staticFilePathFull, "no-cache")
 		return
 	}
 

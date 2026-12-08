@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -311,6 +312,72 @@ func (c *Client) UploadAsset(ctx context.Context, req UploadAssetRequest) (*Asse
 	var result AssetSummary
 	if err := c.do(ctx, "POST", "/assets", req, &result); err != nil {
 		return nil, err
+	}
+	return &result, nil
+}
+
+// UploadAssetFile streams a local file to the server as an asset (PUT
+// /assets/stream). The file is never held in memory, here or on the server,
+// so it is the way to send anything large. The result carries the SHA-256 of
+// what the server stored.
+func (c *Client) UploadAssetFile(ctx context.Context, localPath, filename, servePath, description string) (*AssetSummary, error) {
+	f, err := os.Open(localPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open %q: %w", localPath, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read %q: %w", localPath, err)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("%q is a folder", localPath)
+	}
+
+	q := url.Values{"serve_path": {servePath}}
+	if filename != "" {
+		q.Set("filename", filename)
+	}
+	if description != "" {
+		q.Set("description", description)
+	}
+	req, err := http.NewRequestWithContext(ctx, "PUT", c.baseURL+"/api/v1/assets/stream?"+q.Encode(), f)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	req.ContentLength = info.Size()
+	req.Header.Set("Content-Type", "application/octet-stream")
+	if c.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	if c.agentSession != "" {
+		req.Header.Set("X-Agent-Session", c.agentSession)
+	}
+
+	// The shared client gives up after 60 seconds, too short for a large
+	// file. Same transport, no overall timeout: ctx still cancels it.
+	streamClient := &http.Client{Transport: c.httpClient.Transport}
+	resp, err := streamClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+	if resp.StatusCode >= 400 {
+		var errResp struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(respBody, &errResp) == nil && errResp.Error != "" {
+			return nil, &APIError{Status: resp.StatusCode, Message: errResp.Error}
+		}
+		return nil, &APIError{Status: resp.StatusCode, Message: fmt.Sprintf("API error (status %d): %s", resp.StatusCode, string(respBody))}
+	}
+	var result AssetSummary
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
 	return &result, nil
 }

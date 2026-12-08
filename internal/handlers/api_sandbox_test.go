@@ -30,6 +30,7 @@ import (
 // must cover every write route the router has, so a new route needs a
 // decision before this test passes.
 var sandboxRefusedRoutes = map[string]string{
+	"PUT /api/v1/assets/stream":                           "large files and rich media go live at once; a sandbox uploads small safe files through POST /api/v1/assets",
 	"DELETE /api/v1/api-keys/{id}":                        "manages credentials",
 	"POST /api/v1/api-keys":                               "manages credentials",
 	"DELETE /api/v1/approval-workflows/{id}":              "changes the approval process",

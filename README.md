@@ -888,6 +888,24 @@ curl -H "Authorization: Bearer lc_your_key_here" http://localhost:8082/api/v1/co
 
 A key set to **Sandbox** access (the default for keys created in the admin UI) can read the site and change only forks it creates: every other write is refused with `403`. `GET/POST /api/v1/sandbox` and `POST /api/v1/sandbox/end` open and close a sandbox fork for the key.
 
+### Large media
+
+Video, audio, 3D models and simulation data are refused until an owner turns on **Allow large media files** (Configuration → File Uploads), which sets `large_media_enabled`. The largest single file is `large_media_max_bytes` (256 MB unless changed).
+
+Send a large file as the body of a streamed upload; it is written straight to disk:
+
+```bash
+curl -X PUT --data-binary @clip.mp4 \
+  -H "Authorization: Bearer $LIGHTCMS_API_KEY" \
+  "https://your-site/api/v1/assets/stream?serve_path=/media/clip.mp4"
+```
+
+- Types: `.mp4 .m4v .webm .mov`, `.mp3 .m4a .ogg .wav .flac`, `.glb .gltf .bin .ktx2 .hdr .exr .wasm`, and the ordinary asset types.
+- A precompressed copy uploaded beside a file (`field.bin.br` next to `field.bin`, or `.gz`) is sent in its place to browsers that accept the encoding.
+- `GET /api/v1/assets/storage` reports the library's size, free disk space and the limits in force. An upload that would leave less than 64 MB free is refused with status 507.
+- Sandbox keys and connections cannot use the streamed upload.
+- Files live on the content volume beside the generated pages, so size that volume for the media you plan to host.
+
 ### Endpoints
 
 | Resource | Endpoints |
@@ -895,7 +913,7 @@ A key set to **Sandbox** access (the default for keys created in the admin UI) c
 | Content | `GET/POST /content`, `GET/PUT/DELETE /content/{id}`, `POST .../publish`, `.../unpublish`, `.../restore`, `GET .../versions`, `POST .../versions/{v}/revert`, `GET /content/by-path?path=...` |
 | Templates | `GET/POST /templates`, `GET/PUT/DELETE /templates/{id}` |
 | Snippets | `GET/POST /snippets`, `GET/PUT/DELETE /snippets/{id}` |
-| Assets | `GET/POST /assets`, `GET/DELETE /assets/{id}`, `GET /assets/folders`, `GET /assets/by-path?path=...` |
+| Assets | `GET/POST /assets`, `PUT /assets/stream?serve_path=...` (file as the body), `GET /assets/storage`, `GET/DELETE /assets/{id}`, `GET /assets/folders`, `GET /assets/by-path?path=...` |
 | Theme | `GET/PUT /theme`, `GET /theme/versions`, `POST /theme/versions/{v}/revert` |
 | Config | `GET/PUT /config` |
 | Redirects | `GET/POST /redirects`, `GET/PUT/DELETE /redirects/{id}` |
@@ -1519,6 +1537,7 @@ For production:
 7. Review the audit log regularly at `/cm/audit`
 8. Regularly backup your MongoDB database
 9. Configure `max_upload_bytes` in site settings to cap file upload size for your use case
+10. Leave large media off unless you need it; when on, set `large_media_max_bytes` to the largest file you expect, and keep an eye on free space with `GET /api/v1/assets/storage`
 
 Security features built in:
 - CSRF protection on all `/cm` routes
