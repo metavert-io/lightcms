@@ -18,9 +18,9 @@ primary_region = 'ord'
   processes = ['app']
 
   [http_service.concurrency]
-    type = "connections"
-    hard_limit = 25
-    soft_limit = 20
+    type = "requests"
+    hard_limit = 250
+    soft_limit = 200
 
   # Health check using dedicated endpoint
   [[http_service.checks]]
@@ -41,4 +41,4 @@ primary_region = 'ord'
 [mounts]
   source = "lightcms_data"
   destination = "/app/content"
-  initial_size = "1gb"
+  initial_size = "3gb"
